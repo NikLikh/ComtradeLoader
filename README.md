@@ -1,16 +1,16 @@
 # ComtradeLoader
 
-Настольная программа для выгрузки внешнеторговой статистики UN Comtrade в Excel (`.xlsx`) без программирования.
+Desktop application for downloading UN Comtrade international trade data to Excel (`.xlsx`) without coding.
 
-## Что умеет
+## Features
 
-- Подключается к UN Comtrade API v1 по пользовательскому API-токену (https://comtrade.un.org/en/api-portal).
-- Поддерживает годовую и месячную гранулярность, уровни ТН ВЭД (`TOTAL`, `HS2`, `HS4`, `HS6`), режим полной детализации (`plus`) и базовый (`classic`), выбор стран-отчетчиков, партнеров, потоков, режимов торговли, вида транспортировки и нужных колонок среди всех доступных полей.
-- Перед стартом рассчитывает по каталогу `getDA` оценку числа строк, запросов и дневной лимит токена (`500` запросов/сутки, `100 000` строк/запрос) и запрашивает подтверждение.
-- Показывает процесс загрузки.
-- Сохраняет результат в папку `Downloads` в формате `.xlsx` с сохранением ведущих нулей в товарных кодах.
+- Connects to UN Comtrade API v1 using your API key (https://comtrade.un.org/en/api-portal).
+- Supports annual and monthly frequencies, HS levels (`TOTAL`, `HS2`, `HS4`, `HS6`), detailed (`plus`) and basic (`classic`) breakdown modes, and filtering by reporters, partners, trade flows, customs procedures, modes of transport, and any subset of available fields.
+- Estimates row counts, request counts, and daily token quota (`500` requests/day, `100,000` rows/request) via the `getDA` catalog and asks for confirmation before starting.
+- Shows download progress.
+- Saves results to the `Downloads` folder as `.xlsx` while preserving leading zeros in commodity codes.
 
-## Запуск и сборка
+## Run and Build
 
 ```powershell
 uv sync --all-groups
