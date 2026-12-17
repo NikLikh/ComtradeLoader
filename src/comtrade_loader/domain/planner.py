@@ -87,12 +87,18 @@ def expand_periods(freq: str, date_from: int, date_to: int) -> list[int]:
     return out
 
 
-def validate_config(cfg: QueryConfig, token: str) -> str | None:
+def validate_token(token: str) -> str | None:
     clean_tok = token.strip()
     if not clean_tok:
         return "Вставьте API-токен UN Comtrade."
     if not re.fullmatch(r"[0-9a-fA-F]{32}", clean_tok):
-        return "API-токен UN Comtrade должен состоять из 32 шестнадцатеричных символов."
+        return "Токен должен содержать 32 hex-символа."
+    return None
+
+
+def validate_config(cfg: QueryConfig, token: str) -> str | None:
+    if err := validate_token(token):
+        return err
     if cfg.date_from > cfg.date_to:
         return "Начало периода позже окончания."
     if not cfg.fields:

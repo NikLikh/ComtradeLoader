@@ -1,5 +1,6 @@
 import csv
 import gzip
+import http.client
 import io
 import json
 import os
@@ -31,6 +32,19 @@ class ApiQuotaError(RuntimeError):
 
 class TooManyRecordsError(RuntimeError):
     pass
+
+
+def format_user_error(err: Exception) -> str:
+    if isinstance(err, (ApiAuthError, ApiQuotaError, TooManyRecordsError)):
+        return str(err)
+    if isinstance(err, PermissionError):
+        return "Нет доступа к файлу Excel. Закройте файл или выберите другую папку."
+    if isinstance(err, TimeoutError):
+        return "Превышено время ожидания UN Comtrade. Повторите запрос."
+    if isinstance(err, (urllib.error.URLError, http.client.HTTPException, OSError)):
+        return "Нет ответа от UN Comtrade. Проверьте сеть и повторите."
+    text = str(err).strip().splitlines()[0] if str(err).strip() else "Непредвиденная ошибка."
+    return text[:140]
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +94,7 @@ def _handle_http_error(err: urllib.error.HTTPError, attempt: int) -> float | Non
         return min(30.0, _retry_delay(raw, err.headers, 3.0))
     if err.code in (500, 502, 503, 504) and attempt < 2:
         return 1.5 * (attempt + 1)
-    raise RuntimeError(f"Ошибка API HTTP {err.code}: {raw[:180]}") from err
+    raise RuntimeError(f"Ошибка UN Comtrade (HTTP {err.code}). Повторите позже.") from err
 
 
 def _request_bytes(endpoint: str, token: str | None = None, timeout: float = 60.0) -> tuple[Any, bytes]:
@@ -100,12 +114,12 @@ def _request_bytes(endpoint: str, token: str | None = None, timeout: float = 60.
             delay = _handle_http_error(err, attempt)
             if delay is not None:
                 time.sleep(delay)
-        except (urllib.error.URLError, TimeoutError, OSError) as err:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as err:
             if attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            raise RuntimeError(f"Сетевая ошибка при обращении к UN Comtrade: {err}") from err
-    raise RuntimeError("Не удалось выполнить запрос к UN Comtrade.")
+            raise RuntimeError("Нет ответа от UN Comtrade. Проверьте сеть и повторите.") from err
+    raise RuntimeError("Нет ответа от UN Comtrade. Проверьте сеть и повторите.")
 
 
 def _fetch_reference(name: str) -> list[dict[str, Any]]:
@@ -137,18 +151,18 @@ def load_references() -> ReferenceData:
         [
             (str(r["id"]), f"{r['text']} ({r.get('reporterCodeIsoAlpha3') or r['id']})")
             for r in rep_rows
-            if int(r["id"]) > 0
+            if str(r.get("id", "")).isdigit() and int(r["id"]) > 0
         ],
         key=lambda item: item[1],
     )
     partners_raw = [
         (str(r["id"]), f"{r['text']} ({r.get('PartnerCodeIsoAlpha3') or r['id']})")
         for r in part_rows
-        if int(r["id"]) >= 0
+        if str(r.get("id", "")).isdigit() and int(r["id"]) >= 0
     ]
     partners = sorted(partners_raw, key=lambda item: (0 if item[0] == "0" else 1, item[1]))
     flows = [(str(r["id"]), str(r["text"])) for r in flow_rows if r.get("id")]
-    mots = tuple(sorted({str(r["id"]) for r in mot_rows}, key=int))
+    mots = tuple(sorted({str(r["id"]) for r in mot_rows if str(r.get("id", "")).lstrip("-").isdigit()}, key=int))
     customs = tuple(sorted({str(r["id"]) for r in cust_rows if r.get("id")}))
     return ReferenceData(reporters=reporters, partners=partners, flows=flows, mots=mots, customs=customs)
 
@@ -189,10 +203,16 @@ def fetch_availability(freq: str, periods: list[int], reporters: tuple[str, ...]
     return list(seen.values())
 
 
-def parse_csv_rows(body: bytes, fields: tuple[str, ...]) -> list[list[object]]:
-    text = body.decode("utf-8-sig")
-    if not text.strip():
+def parse_csv_rows(body: bytes, fields: tuple[str, ...], headers: Any = None) -> list[list[object]]:
+    if headers is not None:
+        ctype = (headers.get_content_type() or "").lower()
+        if ctype and "csv" not in ctype:
+            raise RuntimeError("UN Comtrade вернул неожиданный формат ответа.")
+    if not body.strip():
         return []
+    if not body.endswith(b"\n"):
+        raise RuntimeError("Обрыв ответа UN Comtrade. Повторите выгрузку.")
+    text = body.decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
     kinds = [FIELD_BY_NAME[name].kind for name in fields]
     rows: list[list[object]] = []
@@ -225,8 +245,8 @@ def fetch_job_rows(job: FetchJob, token: str, fields: tuple[str, ...], freq: str
     if job.partner2:
         q["partner2Code"] = ",".join(job.partner2)
     endpoint = f"data/v1/get/C/{freq}/HS?" + urllib.parse.urlencode(q, safe=",")
-    _, body = _request_bytes(endpoint, token=token.strip(), timeout=90.0)
-    return parse_csv_rows(body, fields)
+    resp_headers, body = _request_bytes(endpoint, token=token.strip(), timeout=90.0)
+    return parse_csv_rows(body, fields, resp_headers)
 
 
 def verify_token(token: str) -> None:

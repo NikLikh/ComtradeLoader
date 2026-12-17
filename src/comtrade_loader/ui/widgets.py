@@ -10,10 +10,15 @@ class SearchMultiList(ttk.Frame):
         self.items: list[tuple[str, str]] = []
         self.visible: list[tuple[str, str]] = []
         self.selected: set[str] = set()
+        self._enabled = True
         self.search_var = tk.StringVar()
         self.count_var = tk.StringVar(value="Выбрано: 0")
 
-        ttk.Entry(self, textvariable=self.search_var).pack(fill="x", pady=(0, 4))
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 4))
+        ttk.Label(bar, text="Поиск:").pack(side="left", padx=(0, 4))
+        self.search_entry = ttk.Entry(bar, textvariable=self.search_var)
+        self.search_entry.pack(side="left", fill="x", expand=True)
         self.search_var.trace_add("write", lambda *_: self._refresh())
 
         wrap = ttk.Frame(self)
@@ -28,14 +33,19 @@ class SearchMultiList(ttk.Frame):
         foot = ttk.Frame(self)
         foot.pack(fill="x", pady=(4, 0))
         ttk.Label(foot, textvariable=self.count_var).pack(side="left")
-        ttk.Button(foot, text="Сброс", command=self.clear_selection, width=7).pack(side="right")
+        self.clear_btn = ttk.Button(foot, text="Сброс", command=self.clear_selection, width=7)
+        self.clear_btn.pack(side="right")
 
     def set_items(self, items: list[tuple[str, str]]) -> None:
         self.items = items
         self._refresh()
 
     def set_enabled(self, enabled: bool) -> None:
-        self.listbox.configure(state="normal" if enabled else "disabled")
+        self._enabled = enabled
+        state = "normal" if enabled else "disabled"
+        self.listbox.configure(state=state)
+        self.search_entry.configure(state=state)
+        self.clear_btn.configure(state=state)
 
     def clear_selection(self) -> None:
         self.selected.clear()
@@ -53,11 +63,15 @@ class SearchMultiList(ttk.Frame):
     def _refresh(self) -> None:
         needle = self.search_var.get().strip().lower()
         self.visible = [it for it in self.items if not needle or needle in it[1].lower() or needle == it[0]]
+        if not self._enabled:
+            self.listbox.configure(state="normal")
         self.listbox.delete(0, "end")
         for idx, (code, label) in enumerate(self.visible):
             self.listbox.insert("end", label)
             if code in self.selected:
                 self.listbox.selection_set(idx)
+        if not self._enabled:
+            self.listbox.configure(state="disabled")
         self.count_var.set(f"Выбрано: {len(self.selected)}")
 
 

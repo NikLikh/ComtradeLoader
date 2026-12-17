@@ -66,6 +66,7 @@ class ComtradeApp(tk.Tk):
         footer = ttk.Frame(root)
         footer.pack(fill="x", pady=(10, 0))
         ttk.Label(footer, textvariable=self.status_var).pack(side="left")
+        self.retry_btn = ttk.Button(footer, text="Повторить", command=self._reload_refs)
         self.run_btn = ttk.Button(footer, text="Рассчитать и собрать", command=self._start_plan, state="disabled")
         self.run_btn.pack(side="right")
 
@@ -114,19 +115,20 @@ class ComtradeApp(tk.Tk):
         self.to_m_box.pack(side="left", padx=2)
 
         ttk.Label(left, text="Уровень товаров:").grid(row=2, column=0, sticky="w", pady=(8, 0), padx=(0, 4))
-        gran_box = ttk.Combobox(
+        self.gran_box = ttk.Combobox(
             left,
             textvariable=self.gran_var,
             values=[lbl for _, lbl in planner.GRANULARITIES],
             width=26,
             state="readonly",
         )
-        gran_box.grid(row=2, column=1, columnspan=4, sticky="w", pady=(8, 0))
+        self.gran_box.grid(row=2, column=1, columnspan=4, sticky="w", pady=(8, 0))
 
         ttk.Label(left, text="Коды HS (если нужны):").grid(row=3, column=0, sticky="w", pady=(6, 0), padx=(0, 4))
         ttk.Entry(left, textvariable=self.custom_codes_var, width=28).grid(
             row=3, column=1, columnspan=4, sticky="ew", pady=(6, 0)
         )
+        self.custom_codes_var.trace_add("write", lambda *_: self._toggle_gran())
         ttk.Checkbutton(
             left, text="Полная детализация (2-й партнер, транспорт, таможня)", variable=self.plus_var
         ).grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
@@ -191,20 +193,37 @@ class ComtradeApp(tk.Tk):
     def _toggle_partners(self) -> None:
         self.part_list.set_enabled(self.partner_mode_var.get() == "custom")
 
+    def _toggle_gran(self) -> None:
+        self.gran_box.configure(state="disabled" if self.custom_codes_var.get().strip() else "readonly")
+
+    def _ui(self, fn) -> None:
+        with contextlib.suppress(tk.TclError, RuntimeError):
+            self.after(0, fn)
+
+    def _reload_refs(self) -> None:
+        self.retry_btn.pack_forget()
+        self.status_var.set("Загрузка справочников UN Comtrade...")
+        threading.Thread(target=self._load_refs_bg, daemon=True).start()
+
     def _load_refs_bg(self) -> None:
         try:
             refs = api.load_references()
-            self.after(0, lambda: self._on_refs_ready(refs))
+            self._ui(lambda: self._on_refs_ready(refs))
         except Exception as err:
-            msg = f"Ошибка загрузки справочников: {err}"
-            self.after(0, lambda: self.status_var.set(msg))
+            msg = api.format_user_error(err)
+            self._ui(lambda: self._on_refs_error(msg))
 
     def _on_refs_ready(self, refs: api.ReferenceData) -> None:
         self.refs = refs
+        self.retry_btn.pack_forget()
         self.rep_list.set_items(refs.reporters)
         self.part_list.set_items(refs.partners)
         self.run_btn.configure(state="normal")
-        self.status_var.set("Справочники готовы. Выберите параметры и нажмите \"Рассчитать и собрать\".")
+        self.status_var.set("Справочники готовы.")
+
+    def _on_refs_error(self, msg: str) -> None:
+        self.status_var.set(msg)
+        self.retry_btn.pack(side="left", padx=(8, 0))
 
     def _set_token_state(self, color: str, text: str) -> None:
         self.token_lbl.configure(foreground=color)
@@ -212,18 +231,18 @@ class ComtradeApp(tk.Tk):
 
     def _check_token(self) -> None:
         tok = self.token_var.get().strip()
-        if not tok:
-            self._set_token_state("#b91c1c", "Введите токен")
+        if err := planner.validate_token(tok):
+            self._set_token_state("#b91c1c", err)
             return
         self._set_token_state("#374151", "Проверка...")
 
         def worker() -> None:
             try:
                 api.verify_token(tok)
-                self.after(0, lambda: self._set_token_state("#15803d", "Токен работает"))
+                self._ui(lambda: self._set_token_state("#15803d", "Токен работает"))
             except Exception as err:
-                msg = str(err)[:45]
-                self.after(0, lambda: self._set_token_state("#b91c1c", msg))
+                msg = api.format_user_error(err)
+                self._ui(lambda: self._set_token_state("#b91c1c", msg[:45]))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -299,10 +318,10 @@ class ComtradeApp(tk.Tk):
             try:
                 datasets = api.fetch_availability(cfg.freq, periods, cfg.reporters)
                 plan = planner.build_plan(datasets, cfg, refs.as_split_refs())
-                self.after(0, lambda: self._on_plan_ready(cfg, plan, token, refs.as_split_refs()))
+                self._ui(lambda: self._on_plan_ready(cfg, plan, token, refs.as_split_refs()))
             except Exception as exc:
-                msg = str(exc)
-                self.after(0, lambda: self._on_plan_error(msg))
+                msg = api.format_user_error(exc)
+                self._ui(lambda: self._on_plan_error(msg))
 
         threading.Thread(target=worker, daemon=True).start()
 
