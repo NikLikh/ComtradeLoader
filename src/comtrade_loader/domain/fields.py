@@ -80,9 +80,15 @@ def convert_cell(value: str, kind: str) -> str | int | float | bool | None:
     if kind == "text":
         return value
     if kind == "int":
-        return int(float(value))
+        try:
+            return int(float(value))
+        except ValueError:
+            return value
     if kind == "float":
-        return float(value)
+        try:
+            return float(value)
+        except ValueError:
+            return value
     if kind == "bool":
         return value.lower() in ("true", "1")
     return value

@@ -5,7 +5,7 @@ import time
 import tkinter as tk
 from collections import deque
 from pathlib import Path
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
 from comtrade_loader.domain import planner
 from comtrade_loader.infra import comtrade_api as api
@@ -16,8 +16,10 @@ def _fmt_int(value: int) -> str:
     return f"{value:,}".replace(",", " ")
 
 
-def ask_plan_confirmation(parent: tk.Misc, plan: planner.PlanEstimate, output_path: Path) -> bool:
-    accepted = False
+def ask_plan_confirmation(parent: tk.Misc, plan: planner.PlanEstimate, output_path: Path) -> Path | None:
+    chosen: Path | None = None
+    cur_path = output_path
+    path_var = tk.StringVar(value=str(cur_path))
     win = tk.Toplevel(parent)
     win.title("Подтверждение сбора")
     win.resizable(False, False)
@@ -36,11 +38,28 @@ def ask_plan_confirmation(parent: tk.Misc, plan: planner.PlanEstimate, output_pa
             f"{planner.DAILY_TOKEN_CALLS} запросов/сутки, до {_fmt_int(planner.MAX_RECORDS)} строк/запрос",
         ),
         ("Листов Excel (.xlsx):", str(plan.excel_sheets)),
-        ("Файл результата:", str(output_path)),
     ]
     for r, (label, val) in enumerate(rows):
         ttk.Label(body, text=label).grid(row=r, column=0, sticky="w", pady=3, padx=(0, 12))
         ttk.Label(body, text=val, font=("Segoe UI", 9, "bold")).grid(row=r, column=1, sticky="w", pady=3)
+
+    def pick_path() -> None:
+        nonlocal cur_path
+        selected = filedialog.asksaveasfilename(
+            parent=win, title="Сохранить выгрузку Excel", initialdir=str(cur_path.parent),
+            initialfile=cur_path.name, defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")],
+        )
+        if selected:
+            cur_path = Path(selected)
+            path_var.set(str(cur_path))
+
+    ttk.Label(body, text="Файл результата:").grid(row=len(rows), column=0, sticky="w", pady=3, padx=(0, 12))
+    path_row = ttk.Frame(body)
+    path_row.grid(row=len(rows), column=1, sticky="ew", pady=3)
+    ttk.Label(path_row, textvariable=path_var, font=("Segoe UI", 9, "bold"), wraplength=380).pack(
+        side="left", padx=(0, 8)
+    )
+    ttk.Button(path_row, text="Изменить...", command=pick_path).pack(side="right")
 
     if plan.exceeds_daily_limit:
         warn = (
@@ -48,22 +67,22 @@ def ask_plan_confirmation(parent: tk.Misc, plan: planner.PlanEstimate, output_pa
             "При исчерпании квоты сбор остановится и сохранит собранную часть."
         )
         ttk.Label(body, text=warn, foreground="#b45309", wraplength=540).grid(
-            row=len(rows), column=0, columnspan=2, sticky="w", pady=(10, 4)
+            row=len(rows) + 1, column=0, columnspan=2, sticky="w", pady=(10, 4)
         )
 
     btns = ttk.Frame(body)
-    btns.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="e", pady=(14, 0))
+    btns.grid(row=len(rows) + 2, column=0, columnspan=2, sticky="e", pady=(14, 0))
 
     def confirm() -> None:
-        nonlocal accepted
-        accepted = True
+        nonlocal chosen
+        chosen = cur_path
         win.destroy()
 
     ttk.Button(btns, text="Отмена", command=win.destroy).pack(side="right", padx=(8, 0))
     ttk.Button(btns, text="Начать сбор", command=confirm).pack(side="right")
     win.protocol("WM_DELETE_WINDOW", win.destroy)
     win.wait_window()
-    return accepted
+    return chosen
 
 
 class ProgressDialog(tk.Toplevel):
@@ -130,7 +149,7 @@ class ProgressDialog(tk.Toplevel):
 
         btns = ttk.Frame(box)
         btns.grid(row=4, column=0, columnspan=2, sticky="e")
-        self.open_btn = ttk.Button(btns, text="Открыть папку Загрузки", command=self._open_folder, state="disabled")
+        self.open_btn = ttk.Button(btns, text="Открыть папку", command=self._open_folder, state="disabled")
         self.open_btn.pack(side="left", padx=(0, 8))
         self.action_btn = ttk.Button(btns, text="Остановить и сохранить", command=self._request_stop)
         self.action_btn.pack(side="right")
@@ -155,45 +174,48 @@ class ProgressDialog(tk.Toplevel):
     def _run_worker(self) -> None:
         writer = ExcelStreamWriter(self.output_path, self.cfg.fields)
         pending = deque(self.plan.jobs)
-        done_calls = 0
-        total_req_time = 0.0
-        est_rows = self.plan.est_rows
-        last_start = 0.0
-        stop_note = ""
-
-        while pending and not self.stop_event.is_set():
-            job = pending.popleft()
-            self.events.put(("status", f"Загрузка: страна {job.reporter}, период {job.period}..."))
-            wait_s = api.MIN_INTERVAL - (time.monotonic() - last_start)
-            if wait_s > 0:
-                time.sleep(wait_s)
-            t0 = time.monotonic()
-            last_start = t0
-            try:
-                rows = api.fetch_job_rows(job, self.token, self.cfg.fields, self.cfg.freq)
-                writer.write_rows(rows)
-            except api.TooManyRecordsError:
-                children = planner.split_job(job, self.split_refs)
-                if not children:
-                    stop_note = "Один из срезов превышает 100 000 строк и не подлежит дальнейшему делению."
+        done_calls, total_req_time, est_rows, last_start = 0, 0.0, self.plan.est_rows, 0.0
+        stop_note, saved_path = "", None
+        try:
+            while pending and not self.stop_event.is_set():
+                job = pending.popleft()
+                self.events.put(("status", f"Загрузка: страна {job.reporter}, период {job.period}..."))
+                wait_s = api.MIN_INTERVAL - (time.monotonic() - last_start)
+                if wait_s > 0:
+                    time.sleep(wait_s)
+                t0 = last_start = time.monotonic()
+                try:
+                    rows = api.fetch_job_rows(job, self.token, self.cfg.fields, self.cfg.freq)
+                    writer.write_rows(rows)
+                except api.TooManyRecordsError:
+                    children = planner.split_job(job, self.split_refs)
+                    if not children:
+                        stop_note = "Один из срезов превышает 100 000 строк и не подлежит дальнейшему делению."
+                        break
+                    for child in reversed(children):
+                        pending.appendleft(child)
+                except Exception as err:
+                    stop_note = api.format_user_error(err)
                     break
-                for child in reversed(children):
-                    pending.appendleft(child)
-            except (api.ApiQuotaError, api.ApiAuthError, RuntimeError) as err:
-                stop_note = str(err)
-                break
-            done_calls += 1
-            total_req_time += time.monotonic() - t0
-            est_rows = max(est_rows, writer.total_rows)
-            self.events.put(("progress", (writer.total_rows, est_rows, done_calls, len(pending), total_req_time)))
+                done_calls += 1
+                total_req_time += time.monotonic() - t0
+                est_rows = max(est_rows, writer.total_rows)
+                self.events.put(("progress", (writer.total_rows, est_rows, done_calls, len(pending), total_req_time)))
 
-        saved_path: Path | None = None
-        if writer.total_rows > 0:
-            self.events.put(("status", "Сохранение файла Excel..."))
-            saved_path = writer.save()
-        if not stop_note and self.stop_event.is_set():
-            stop_note = "Остановлено пользователем."
-        self.events.put(("done", (writer.total_rows, saved_path, stop_note)))
+            if writer.total_rows > 0:
+                self.events.put(("status", "Сохранение файла Excel..."))
+                try:
+                    saved_path = writer.save()
+                except Exception as err:
+                    stop_note = api.format_user_error(err)
+            if not stop_note and self.stop_event.is_set():
+                stop_note = "Остановлено пользователем."
+        except Exception as err:
+            stop_note = api.format_user_error(err)
+        finally:
+            if saved_path is None:
+                writer.close()
+            self.events.put(("done", (writer.total_rows, saved_path, stop_note)))
 
     def _poll(self) -> None:
         while True:
@@ -239,6 +261,6 @@ def run_collection_flow(
     token: str,
     split_refs: dict[str, tuple[str, ...]],
 ) -> None:
-    out_path = build_output_path(cfg.freq, cfg.date_from, cfg.date_to)
-    if ask_plan_confirmation(parent, plan, out_path):
-        ProgressDialog(parent, cfg, plan, token, split_refs, out_path)
+    default_path = build_output_path(cfg.freq, cfg.date_from, cfg.date_to)
+    if selected := ask_plan_confirmation(parent, plan, default_path):
+        ProgressDialog(parent, cfg, plan, token, split_refs, selected)

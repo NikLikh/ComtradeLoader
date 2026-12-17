@@ -1,3 +1,4 @@
+import contextlib
 import os
 from datetime import datetime
 from pathlib import Path
@@ -62,6 +63,13 @@ class ExcelStreamWriter:
         self.wb.save(tmp)
         os.replace(tmp, self.path)
         return self.path
+
+    def close(self) -> None:
+        for ws in self.wb.worksheets:
+            with contextlib.suppress(Exception):
+                ws.close()
+        with contextlib.suppress(Exception):
+            self.wb.close()
 
 
 def _col_letter(index: int) -> str:
