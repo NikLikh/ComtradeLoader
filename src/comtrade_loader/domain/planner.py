@@ -2,18 +2,18 @@ import math
 import re
 from dataclasses import dataclass
 
+from comtrade_loader.domain.i18n import tr
+
 MAX_RECORDS = 100_000
 DAILY_TOKEN_CALLS = 500
 EXCEL_SHEET_LIMIT = 1_000_000
 BUCKET_TARGET = 80_000
 
-GRANULARITIES: tuple[tuple[str, str], ...] = (
-    ("AG6", "Товары 6 знаков (HS6)"),
-    ("AG4", "Позиции 4 знака (HS4)"),
-    ("AG2", "Группы 2 знака (HS2)"),
-    ("TOTAL", "Только итоги (TOTAL)"),
-    ("ALL", "Все уровни сразу"),
-)
+GRANULARITY_CODES: tuple[str, ...] = ("AG6", "AG4", "AG2", "TOTAL", "ALL")
+
+
+def granularity_items(lang: str | None = None) -> tuple[tuple[str, str], ...]:
+    return tuple((code, tr(f"gran_{code}", lang)) for code in GRANULARITY_CODES)
 
 HS_RATIOS: dict[str, float] = {"TOTAL": 0.02, "AG2": 0.08, "AG4": 0.25, "AG6": 0.65, "ALL": 1.0}
 
@@ -87,25 +87,25 @@ def expand_periods(freq: str, date_from: int, date_to: int) -> list[int]:
     return out
 
 
-def validate_token(token: str) -> str | None:
+def validate_token(token: str, lang: str | None = None) -> str | None:
     clean_tok = token.strip()
     if not clean_tok:
-        return "Вставьте API-токен UN Comtrade."
+        return tr("err_token_empty", lang)
     if not re.fullmatch(r"[0-9a-fA-F]{32}", clean_tok):
-        return "Токен должен содержать 32 hex-символа."
+        return tr("err_token_fmt", lang)
     return None
 
 
-def validate_config(cfg: QueryConfig, token: str) -> str | None:
-    if err := validate_token(token):
+def validate_config(cfg: QueryConfig, token: str, lang: str | None = None) -> str | None:
+    if err := validate_token(token, lang):
         return err
     if cfg.date_from > cfg.date_to:
-        return "Начало периода позже окончания."
+        return tr("err_period_order", lang)
     if not cfg.fields:
-        return "Выберите хотя бы одно поле для выгрузки."
+        return tr("err_no_fields", lang)
     for code in cfg.custom_codes:
         if code != "TOTAL" and not re.fullmatch(r"\d{2,6}", code):
-            return f"Некорректный код товара HS: {code} (ожидаются 2-6 цифр или TOTAL)."
+            return tr("err_bad_hs", lang, code=code)
     return None
 
 
@@ -234,12 +234,12 @@ def split_job(job: FetchJob, refs: dict[str, tuple[str, ...]]) -> list[FetchJob]
     return []
 
 
-def format_duration(seconds: float) -> str:
+def format_duration(seconds: float, lang: str | None = None) -> str:
     sec = max(0, int(round(seconds)))
     if sec < 60:
-        return f"{sec} с"
+        return tr("dur_s", lang, sec=sec)
     mins, rem = divmod(sec, 60)
     if mins < 60:
-        return f"{mins} мин {rem:02d} с"
+        return tr("dur_ms", lang, mins=mins, rem=rem)
     hrs, mins = divmod(mins, 60)
-    return f"{hrs} ч {mins:02d} мин"
+    return tr("dur_hm", lang, hrs=hrs, mins=mins)

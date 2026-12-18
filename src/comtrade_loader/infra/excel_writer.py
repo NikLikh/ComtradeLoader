@@ -8,6 +8,7 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
 
 from comtrade_loader.domain.fields import FIELD_BY_NAME
+from comtrade_loader.domain.i18n import get_lang, tr
 from comtrade_loader.domain.planner import EXCEL_SHEET_LIMIT
 
 
@@ -24,10 +25,11 @@ def build_output_path(freq: str, date_from: int, date_to: int, directory: Path |
 
 
 class ExcelStreamWriter:
-    def __init__(self, path: Path, fields: tuple[str, ...]) -> None:
+    def __init__(self, path: Path, fields: tuple[str, ...], lang: str | None = None) -> None:
         self.path = path
         self.fields = fields
-        self.headers = [f"{FIELD_BY_NAME[name].label} ({name})" for name in fields]
+        self.lang = lang or get_lang()
+        self.headers = [f"{FIELD_BY_NAME[name].label_for(self.lang)} ({name})" for name in fields]
         self.wb = Workbook(write_only=True)
         self.sheet_index = 0
         self.sheet_rows = 0
@@ -36,7 +38,8 @@ class ExcelStreamWriter:
 
     def _new_sheet(self):
         self.sheet_index += 1
-        title = "Данные" if self.sheet_index == 1 else f"Данные_{self.sheet_index}"
+        base = tr("sheet_name", self.lang)
+        title = base if self.sheet_index == 1 else f"{base}_{self.sheet_index}"
         ws = self.wb.create_sheet(title=title)
         bold = Font(bold=True)
         header_cells = []
