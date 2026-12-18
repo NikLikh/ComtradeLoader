@@ -9,6 +9,7 @@ Desktop application for downloading UN Comtrade international trade data to Exce
 - Estimates row counts, request counts, and daily token quota (`500` requests/day, `100,000` rows/request) via the `getDA` catalog and asks for confirmation before starting.
 - Shows download progress.
 - Saves results as `.xlsx` (defaults to the `Downloads` folder, with a save dialog to choose another path) while preserving leading zeros in commodity codes.
+- Russian and English UI with live switching (auto-detected from system locale and saved between launches).
 
 ## Run and Build
 

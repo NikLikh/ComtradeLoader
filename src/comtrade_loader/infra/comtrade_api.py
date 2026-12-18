@@ -1,3 +1,4 @@
+import contextlib
 import csv
 import gzip
 import http.client
@@ -14,12 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from comtrade_loader.domain.fields import FIELD_BY_NAME, convert_cell, needs_descriptions
+from comtrade_loader.domain.i18n import SUPPORTED_LANGS, detect_lang, tr
 from comtrade_loader.domain.planner import MAX_RECORDS, DatasetInfo, FetchJob
 
 API_BASE = "https://comtradeapi.un.org/"
 CACHE_TTL = 7 * 86400
 MIN_INTERVAL = 1.05
-USER_AGENT = "ComtradeLoader/0.1.1"
+USER_AGENT = "ComtradeLoader/0.1.2"
 
 
 class ApiAuthError(RuntimeError):
@@ -34,16 +36,16 @@ class TooManyRecordsError(RuntimeError):
     pass
 
 
-def format_user_error(err: Exception) -> str:
+def format_user_error(err: Exception, lang: str | None = None) -> str:
     if isinstance(err, (ApiAuthError, ApiQuotaError, TooManyRecordsError)):
         return str(err)
     if isinstance(err, PermissionError):
-        return "Нет доступа к файлу Excel. Закройте файл или выберите другую папку."
+        return tr("err_excel_perm", lang)
     if isinstance(err, TimeoutError):
-        return "Превышено время ожидания UN Comtrade. Повторите запрос."
+        return tr("err_timeout", lang)
     if isinstance(err, (urllib.error.URLError, http.client.HTTPException, OSError)):
-        return "Нет ответа от UN Comtrade. Проверьте сеть и повторите."
-    text = str(err).strip().splitlines()[0] if str(err).strip() else "Непредвиденная ошибка."
+        return tr("err_net", lang)
+    text = str(err).strip().splitlines()[0] if str(err).strip() else tr("err_unexpected", lang)
     return text[:140]
 
 
@@ -71,6 +73,20 @@ def cache_dir() -> Path:
     return root
 
 
+def load_lang_pref() -> str:
+    with contextlib.suppress(OSError):
+        val = (cache_dir().parent / "lang.txt").read_text(encoding="utf-8").strip().lower()
+        if val in SUPPORTED_LANGS:
+            return val
+    return detect_lang()
+
+
+def save_lang_pref(lang: str) -> None:
+    if lang in SUPPORTED_LANGS:
+        with contextlib.suppress(OSError):
+            (cache_dir().parent / "lang.txt").write_text(lang, encoding="utf-8")
+
+
 def _retry_delay(msg: str, headers: Any, default: float) -> float:
     ra = headers.get("Retry-After", "") if headers else ""
     if ra.isdigit():
@@ -83,18 +99,18 @@ def _retry_delay(msg: str, headers: Any, default: float) -> float:
 def _handle_http_error(err: urllib.error.HTTPError, attempt: int) -> float | None:
     raw = err.read(1000).decode("utf-8", errors="replace")
     if err.code == 401:
-        raise ApiAuthError("Неверный API-токен UN Comtrade.") from err
+        raise ApiAuthError(tr("err_auth")) from err
     if err.code == 403:
         if "quota" in raw.lower():
             wait_match = re.search(r"\d+:\d{2}:\d{2}", raw)
-            hint = f" (сброс через {wait_match.group(0)})" if wait_match else ""
-            raise ApiQuotaError(f"Исчерпан дневной лимит API-токена{hint}.") from err
-        raise ApiAuthError("Доступ запрещен: проверьте API-токен.") from err
+            hint = tr("err_quota_hint", wait=wait_match.group(0)) if wait_match else ""
+            raise ApiQuotaError(tr("err_quota", hint=hint)) from err
+        raise ApiAuthError(tr("err_forbidden")) from err
     if err.code == 429 and attempt < 2:
         return min(30.0, _retry_delay(raw, err.headers, 3.0))
     if err.code in (500, 502, 503, 504) and attempt < 2:
         return 1.5 * (attempt + 1)
-    raise RuntimeError(f"Ошибка UN Comtrade (HTTP {err.code}). Повторите позже.") from err
+    raise RuntimeError(tr("err_http", code=err.code)) from err
 
 
 def _request_bytes(endpoint: str, token: str | None = None, timeout: float = 60.0) -> tuple[Any, bytes]:
@@ -118,8 +134,8 @@ def _request_bytes(endpoint: str, token: str | None = None, timeout: float = 60.
             if attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            raise RuntimeError("Нет ответа от UN Comtrade. Проверьте сеть и повторите.") from err
-    raise RuntimeError("Нет ответа от UN Comtrade. Проверьте сеть и повторите.")
+            raise RuntimeError(tr("err_net")) from err
+    raise RuntimeError(tr("err_net"))
 
 
 def _fetch_reference(name: str) -> list[dict[str, Any]]:
@@ -207,11 +223,11 @@ def parse_csv_rows(body: bytes, fields: tuple[str, ...], headers: Any = None) ->
     if headers is not None:
         ctype = (headers.get_content_type() or "").lower()
         if ctype and "csv" not in ctype:
-            raise RuntimeError("UN Comtrade вернул неожиданный формат ответа.")
+            raise RuntimeError(tr("err_bad_format"))
     if not body.strip():
         return []
     if not body.endswith(b"\n"):
-        raise RuntimeError("Обрыв ответа UN Comtrade. Повторите выгрузку.")
+        raise RuntimeError(tr("err_truncated"))
     text = body.decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(text))
     kinds = [FIELD_BY_NAME[name].kind for name in fields]
@@ -219,7 +235,7 @@ def parse_csv_rows(body: bytes, fields: tuple[str, ...], headers: Any = None) ->
     for rec in reader:
         rows.append([convert_cell(rec.get(name, "") or "", kind) for name, kind in zip(fields, kinds, strict=True)])
         if len(rows) >= MAX_RECORDS:
-            raise TooManyRecordsError("Достигнут лимит 100 000 строк на запрос.")
+            raise TooManyRecordsError(tr("err_max_records"))
     return rows
 
 

@@ -1,22 +1,25 @@
 import tkinter as tk
 from tkinter import ttk
 
-from comtrade_loader.domain.fields import ALL_FIELD_NAMES, DEFAULT_FIELDS, FIELDS
+from comtrade_loader.domain.fields import ALL_FIELD_NAMES, DEFAULT_FIELDS, FIELDS, FieldSpec
+from comtrade_loader.domain.i18n import get_lang, tr
 
 
 class SearchMultiList(ttk.Frame):
-    def __init__(self, parent: tk.Misc, height: int = 11) -> None:
+    def __init__(self, parent: tk.Misc, height: int = 11, lang: str | None = None) -> None:
         super().__init__(parent)
+        self.lang = lang or get_lang()
         self.items: list[tuple[str, str]] = []
         self.visible: list[tuple[str, str]] = []
         self.selected: set[str] = set()
         self._enabled = True
         self.search_var = tk.StringVar()
-        self.count_var = tk.StringVar(value="Выбрано: 0")
+        self.count_var = tk.StringVar(value=tr("lbl_selected", self.lang, n=0))
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 4))
-        ttk.Label(bar, text="Поиск:").pack(side="left", padx=(0, 4))
+        self.search_lbl = ttk.Label(bar, text=tr("lbl_search", self.lang))
+        self.search_lbl.pack(side="left", padx=(0, 4))
         self.search_entry = ttk.Entry(bar, textvariable=self.search_var)
         self.search_entry.pack(side="left", fill="x", expand=True)
         self.search_var.trace_add("write", lambda *_: self._refresh())
@@ -33,8 +36,14 @@ class SearchMultiList(ttk.Frame):
         foot = ttk.Frame(self)
         foot.pack(fill="x", pady=(4, 0))
         ttk.Label(foot, textvariable=self.count_var).pack(side="left")
-        self.clear_btn = ttk.Button(foot, text="Сброс", command=self.clear_selection, width=7)
+        self.clear_btn = ttk.Button(foot, text=tr("btn_clear", self.lang), command=self.clear_selection, width=7)
         self.clear_btn.pack(side="right")
+
+    def apply_lang(self, lang: str) -> None:
+        self.lang = lang
+        self.search_lbl.configure(text=tr("lbl_search", lang))
+        self.clear_btn.configure(text=tr("btn_clear", lang))
+        self.count_var.set(tr("lbl_selected", lang, n=len(self.selected)))
 
     def set_items(self, items: list[tuple[str, str]]) -> None:
         self.items = items
@@ -58,7 +67,7 @@ class SearchMultiList(ttk.Frame):
                 self.selected.add(code)
             else:
                 self.selected.discard(code)
-        self.count_var.set(f"Выбрано: {len(self.selected)}")
+        self.count_var.set(tr("lbl_selected", self.lang, n=len(self.selected)))
 
     def _refresh(self) -> None:
         needle = self.search_var.get().strip().lower()
@@ -72,24 +81,27 @@ class SearchMultiList(ttk.Frame):
                 self.listbox.selection_set(idx)
         if not self._enabled:
             self.listbox.configure(state="disabled")
-        self.count_var.set(f"Выбрано: {len(self.selected)}")
+        self.count_var.set(tr("lbl_selected", self.lang, n=len(self.selected)))
 
 
 class FieldsPanel(ttk.Frame):
-    def __init__(self, parent: tk.Misc) -> None:
+    def __init__(self, parent: tk.Misc, lang: str | None = None) -> None:
         super().__init__(parent)
+        self.lang = lang or get_lang()
         self.vars = {f.name: tk.BooleanVar(value=f.default) for f in FIELDS}
+        self.preset_btns: list[tuple[ttk.Button, str]] = []
+        self.field_checks: list[tuple[FieldSpec, ttk.Checkbutton]] = []
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 4))
-        for title, subset, w in (
-            ("Основные", DEFAULT_FIELDS, 9),
-            ("Все", ALL_FIELD_NAMES, 6),
-            ("Снять", (), 6),
+        for key, subset, w in (
+            ("btn_fields_default", DEFAULT_FIELDS, 9),
+            ("btn_fields_all", ALL_FIELD_NAMES, 6),
+            ("btn_fields_none", (), 6),
         ):
-            ttk.Button(bar, text=title, command=lambda s=subset: self.set_selected(s), width=w).pack(
-                side="left", padx=1
-            )
+            btn = ttk.Button(bar, text=tr(key, self.lang), command=lambda s=subset: self.set_selected(s), width=w)
+            btn.pack(side="left", padx=1)
+            self.preset_btns.append((btn, key))
 
         canvas = tk.Canvas(self, highlightthickness=0)
         scroll = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
@@ -107,8 +119,17 @@ class FieldsPanel(ttk.Frame):
         canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
 
         for spec in FIELDS:
-            text = f"{spec.label} ({spec.name})"
-            ttk.Checkbutton(inner, text=text, variable=self.vars[spec.name]).pack(anchor="w")
+            text = f"{spec.label_for(self.lang)} ({spec.name})"
+            chk = ttk.Checkbutton(inner, text=text, variable=self.vars[spec.name])
+            chk.pack(anchor="w")
+            self.field_checks.append((spec, chk))
+
+    def apply_lang(self, lang: str) -> None:
+        self.lang = lang
+        for btn, key in self.preset_btns:
+            btn.configure(text=tr(key, lang))
+        for spec, chk in self.field_checks:
+            chk.configure(text=f"{spec.label_for(lang)} ({spec.name})")
 
     def set_selected(self, names: tuple[str, ...]) -> None:
         picked = set(names)
