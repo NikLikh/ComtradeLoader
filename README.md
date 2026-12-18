@@ -8,7 +8,7 @@ Desktop application for downloading UN Comtrade international trade data to Exce
 - Supports annual and monthly frequencies, HS levels (`TOTAL`, `HS2`, `HS4`, `HS6`), detailed (`plus`) and basic (`classic`) breakdown modes, and filtering by reporters, partners, trade flows, customs procedures, modes of transport, and any subset of available fields.
 - Estimates row counts, request counts, and daily token quota (`500` requests/day, `100,000` rows/request) via the `getDA` catalog and asks for confirmation before starting.
 - Shows download progress.
-- Saves results to the `Downloads` folder as `.xlsx` while preserving leading zeros in commodity codes.
+- Saves results as `.xlsx` (defaults to the `Downloads` folder, with a save dialog to choose another path) while preserving leading zeros in commodity codes.
 
 ## Run and Build
 

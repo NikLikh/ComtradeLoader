@@ -19,7 +19,7 @@ from comtrade_loader.domain.planner import MAX_RECORDS, DatasetInfo, FetchJob
 API_BASE = "https://comtradeapi.un.org/"
 CACHE_TTL = 7 * 86400
 MIN_INTERVAL = 1.05
-USER_AGENT = "ComtradeLoader/0.1"
+USER_AGENT = "ComtradeLoader/0.1.1"
 
 
 class ApiAuthError(RuntimeError):

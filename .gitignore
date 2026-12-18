@@ -10,5 +10,6 @@ dist/
 *.key
 *.keys
 ARCHITECTURE.md
+contract.json
 .editorconfig
 .pre-commit-config.yaml
