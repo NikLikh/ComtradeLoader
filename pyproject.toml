@@ -1,6 +1,6 @@
 [project]
 name = "comtrade-loader"
-version = "0.1.0"
+version = "0.1.1"
 description = "Desktop UN Comtrade data downloader with Excel export"
 requires-python = ">=3.12"
 dependencies = [
