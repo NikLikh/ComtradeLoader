@@ -1,6 +1,7 @@
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import batched
 
 from comtrade_loader.domain.i18n import tr
 
@@ -9,13 +10,8 @@ DAILY_TOKEN_CALLS = 500
 EXCEL_SHEET_LIMIT = 1_000_000
 BUCKET_TARGET = 80_000
 
-GRANULARITY_CODES: tuple[str, ...] = ("AG6", "AG4", "AG2", "TOTAL", "ALL")
-
-
-def granularity_items(lang: str | None = None) -> tuple[tuple[str, str], ...]:
-    return tuple((code, tr(f"gran_{code}", lang)) for code in GRANULARITY_CODES)
-
-HS_RATIOS: dict[str, float] = {"TOTAL": 0.02, "AG2": 0.08, "AG4": 0.25, "AG6": 0.65, "ALL": 1.0}
+GRANULARITY_CODES = ("AG6", "AG4", "AG2", "TOTAL", "ALL")
+HS_RATIOS = {"TOTAL": 0.02, "AG2": 0.08, "AG4": 0.25, "AG6": 0.65, "ALL": 1.0}
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,9 +67,11 @@ class PlanEstimate:
     jobs: list[FetchJob]
 
 
+def granularity_labels():
+    return [tr(f"gran_{code}") for code in GRANULARITY_CODES]
+
+
 def expand_periods(freq: str, date_from: int, date_to: int) -> list[int]:
-    if date_from > date_to:
-        return []
     if freq == "A":
         return list(range(date_from, date_to + 1))
     out: list[int] = []
@@ -130,15 +128,13 @@ def _partner_buckets(partners: tuple[str, ...], est_rows: int) -> list[tuple[str
     if n_buckets == 1 or len(partners) <= 1:
         return [partners]
     ordered = sorted(partners, key=lambda x: int(x) if x.isdigit() else 9999)
-    buckets: list[tuple[str, ...]] = []
+    buckets = []
     if "0" in ordered:
         buckets.append(("0",))
         ordered = [p for p in ordered if p != "0"]
         n_buckets = max(1, n_buckets - 1)
     step = max(1, math.ceil(len(ordered) / n_buckets))
-    for i in range(0, len(ordered), step):
-        buckets.append(tuple(ordered[i : i + step]))
-    return buckets
+    return buckets + list(batched(ordered, step))
 
 
 def build_plan(
@@ -147,38 +143,26 @@ def build_plan(
     refs: dict[str, tuple[str, ...]],
 ) -> PlanEstimate:
     all_partners = refs.get("partners", ())
-    cmd = ",".join(cfg.custom_codes) if cfg.custom_codes else ("" if cfg.hs_level == "ALL" else cfg.hs_level)
-    jobs: list[FetchJob] = []
-    catalog_rows = 0
+    cmd = ",".join(cfg.custom_codes) or ("" if cfg.hs_level == "ALL" else cfg.hs_level)
+    jobs = []
     for ds in sorted(datasets, key=lambda d: (-d.period, d.reporter)):
-        catalog_rows += ds.total_records
         est = estimate_dataset_rows(ds, cfg, len(all_partners))
-        flows = cfg.flows or None
-        mots = cfg.mots or None
-        customs = cfg.customs or None
-        if est <= BUCKET_TARGET:
-            jobs.append(
-                FetchJob(
-                    ds.reporter, ds.period, ds.edition, cmd, cfg.breakdown,
-                    partners=cfg.partners or None, flows=flows, mots=mots, customs=customs, est_rows=est,
-                )
-            )
-            continue
-        scope_partners = cfg.partners or all_partners
-        buckets = _partner_buckets(scope_partners, est)
-        per_bucket = max(1, est // len(buckets))
-        for bucket in buckets:
-            jobs.append(
-                FetchJob(
-                    ds.reporter, ds.period, ds.edition, cmd, cfg.breakdown,
-                    partners=bucket, flows=flows, mots=mots, customs=customs, est_rows=per_bucket,
-                )
-            )
-    est_rows = sum(j.est_rows for j in jobs)
+        groups = [cfg.partners]
+        if est > BUCKET_TARGET:
+            groups = _partner_buckets(cfg.partners or all_partners, est)
+        per_group = est if len(groups) == 1 else max(1, est // len(groups))
+        for group in groups:
+            jobs.append(FetchJob(
+                ds.reporter, ds.period, ds.edition, cmd, cfg.breakdown,
+                partners=group or None, flows=cfg.flows or None,
+                mots=cfg.mots or None, customs=cfg.customs or None,
+                est_rows=per_group,
+            ))
+    est_rows = sum(job.est_rows for job in jobs)
     return PlanEstimate(
         datasets=len(datasets),
         est_rows=est_rows,
-        catalog_rows=catalog_rows,
+        catalog_rows=sum(ds.total_records for ds in datasets),
         est_requests=len(jobs),
         exceeds_daily_limit=len(jobs) > DAILY_TOKEN_CALLS,
         excel_sheets=max(1, math.ceil(est_rows / EXCEL_SHEET_LIMIT)),
@@ -187,50 +171,26 @@ def build_plan(
 
 
 def _halve(values: tuple[str, ...]) -> list[tuple[str, ...]]:
-    if "0" in values and len(values) > 1:
-        rest = tuple(v for v in values if v != "0")
-        return [("0",), rest]
+    if "0" in values:
+        return [("0",), tuple(v for v in values if v != "0")]
     mid = len(values) // 2
     return [values[:mid], values[mid:]]
 
 
 def split_job(job: FetchJob, refs: dict[str, tuple[str, ...]]) -> list[FetchJob]:
-    half_est = max(1, job.est_rows // 2)
-    stages = [
-        ("partners", job.partners, refs.get("partners", ())),
-        ("flows", job.flows, refs.get("flows", ())),
-    ]
+    half = replace(job, est_rows=max(1, job.est_rows // 2))
+    stages = ["partners", "flows"]
     if job.breakdown == "plus":
-        stages.extend([
-            ("mots", job.mots, refs.get("mots", ())),
-            ("customs", job.customs, refs.get("customs", ())),
-            ("partner2", job.partner2, refs.get("partners", ())),
-        ])
-    for attr, current, fallback in stages:
-        vals = current if current is not None else fallback
-        if len(vals) > 1:
-            return [
-                FetchJob(
-                    job.reporter, job.period, job.edition, job.cmd_code, job.breakdown,
-                    partners=part if attr == "partners" else job.partners,
-                    flows=part if attr == "flows" else job.flows,
-                    mots=part if attr == "mots" else job.mots,
-                    customs=part if attr == "customs" else job.customs,
-                    partner2=part if attr == "partner2" else job.partner2,
-                    est_rows=half_est,
-                )
-                for part in _halve(vals)
-            ]
+        stages.extend(("mots", "customs", "partner2"))
+    for name in stages:
+        values = getattr(job, name)
+        if values is None:
+            values = refs.get("partners" if name == "partner2" else name, ())
+        if len(values) > 1:
+            return [replace(half, **{name: part}) for part in _halve(values)]
     if "," in job.cmd_code:
         codes = tuple(job.cmd_code.split(","))
-        return [
-            FetchJob(
-                job.reporter, job.period, job.edition, ",".join(part), job.breakdown,
-                partners=job.partners, flows=job.flows, mots=job.mots,
-                customs=job.customs, partner2=job.partner2, est_rows=half_est,
-            )
-            for part in _halve(codes)
-        ]
+        return [replace(half, cmd_code=",".join(part)) for part in _halve(codes)]
     return []
 
 

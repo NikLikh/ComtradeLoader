@@ -1,20 +1,29 @@
 # ComtradeLoader
 
-Desktop application for downloading UN Comtrade international trade data to Excel (`.xlsx`) without coding.
+Export monthly or annual [UN Comtrade](https://comtradeplus.un.org/) data to Excel on Windows.
 
-## Features
+Download `ComtradeLoader.exe` from [Releases](https://github.com/NikLikh/ComtradeLoader/releases/latest)
+and paste your [UN Comtrade API key](https://comtrade.un.org/en/api-portal). The key stays in memory.
 
-- Connects to UN Comtrade API v1 using your API key (https://comtrade.un.org/en/api-portal).
-- Supports annual and monthly frequencies, HS levels (`TOTAL`, `HS2`, `HS4`, `HS6`), detailed (`plus`) and basic (`classic`) breakdown modes, and filtering by reporters, partners, trade flows, customs procedures, modes of transport, and any subset of available fields.
-- Estimates row counts, request counts, and daily token quota (`500` requests/day, `100,000` rows/request) via the `getDA` catalog and asks for confirmation before starting.
-- Shows download progress.
-- Saves results as `.xlsx` (defaults to the `Downloads` folder, with a save dialog to choose another path) while preserving leading zeros in commodity codes.
-- Russian and English UI with live switching (auto-detected from system locale and saved between launches).
+Choose the reporting countries, trading partners, period and trade flows. Select an HS level
+or enter commodity codes separated by commas. The full breakdown includes the second partner,
+transport and customs procedure where the reporting country provides them.
 
-## Run and Build
+Click **Estimate** to review the expected row count, API requests and output path.
+Large responses may require extra requests. If you stop the download, the workbook
+keeps the rows already received. HS codes are stored as text to preserve leading zeros.
+
+## Run from source
+
+With Python 3.12 or later and [uv](https://docs.astral.sh/uv/):
 
 ```powershell
-uv sync --all-groups
+uv sync --locked
 uv run comtrade-loader
+```
+
+To build `dist/ComtradeLoader.exe`:
+
+```powershell
 uv run pyinstaller --onefile --windowed --name ComtradeLoader src/comtrade_loader/main.py
 ```

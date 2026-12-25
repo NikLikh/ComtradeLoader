@@ -3,7 +3,6 @@ import threading
 import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
-from typing import Any
 
 from comtrade_loader.domain import planner
 from comtrade_loader.domain.fields import FIELDS
@@ -12,32 +11,34 @@ from comtrade_loader.infra import comtrade_api as api
 from comtrade_loader.ui.progress import run_collection_flow
 from comtrade_loader.ui.widgets import FieldsPanel, SearchMultiList
 
-PRIMARY_FLOW_CODES: tuple[str, ...] = ("M", "X", "RX", "RM")
-OTHER_FLOWS: tuple[str, ...] = ("DX", "FM", "MIP", "MOP", "XIP", "XOP")
+PRIMARY_FLOW_CODES = ("M", "X", "RX", "RM")
+OTHER_FLOWS = ("DX", "FM", "MIP", "MOP", "XIP", "XOP")
 
 
 class ComtradeApp(tk.Tk):
-    def __init__(self, *, auto_load: bool = True, lang: str | None = None) -> None:
+    def __init__(self, *, auto_load: bool = True, lang: str | None = None):
         super().__init__()
-        init_lang = set_lang(lang if lang in SUPPORTED_LANGS else api.load_lang_pref())
+        init_lang = set_lang(lang or api.load_lang_pref())
         self.lang_var = tk.StringVar(value=init_lang)
-        self._tr_widgets: list[tuple[Any, str]] = []
-        self._status_key: str | None = "status_loading_refs"
-        self._token_note_key: str | None = None
+        self._tr_widgets = []
+        self._status_key = ""
+        self._token_note_key = ""
 
         self.title(tr("app_title", init_lang))
-        self.geometry("920x700")
-        self.minsize(840, 620)
+        scale = self.winfo_fpixels("1i") / 96
+        width = min(round(960 * scale), self.winfo_screenwidth() - 40)
+        height = min(round(680 * scale), self.winfo_screenheight() - round(90 * scale))
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(840, width), min(620, height))
         self.refs: api.ReferenceData | None = None
-        self.busy = False
 
-        self.token_var, self.token_note, self.custom_codes_var = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.token_var = tk.StringVar()
+        self.token_note = tk.StringVar()
+        self.custom_codes_var = tk.StringVar()
         self.show_token = False
         self.freq_var, self.partner_mode_var = tk.StringVar(value="M"), tk.StringVar(value="all")
-        self._gran_items = planner.granularity_items(init_lang)
-        self.gran_var = tk.StringVar(value=self._gran_items[0][1])
         self.plus_var, self.all_reporters_var = tk.BooleanVar(value=True), tk.BooleanVar(value=False)
-        self.status_var = tk.StringVar(value=tr("status_loading_refs", init_lang))
+        self.status_var = tk.StringVar()
 
         now = datetime.now()
         self.years = [str(y) for y in range(2000, now.year + 1)]
@@ -48,23 +49,19 @@ class ComtradeApp(tk.Tk):
         self.other_flows_var = tk.BooleanVar(value=True)
 
         self._build_layout()
-        self._toggle_freq()
         if auto_load:
-            threading.Thread(target=self._load_refs_bg, daemon=True).start()
+            self._reload_refs()
 
-    def _mk(self, cls: Any, parent: Any, key: str, **kw: Any) -> Any:
-        widget = cls(parent, text=self._t(key), **kw)
+    def _mk(self, cls, parent, key, **kw):
+        widget = cls(parent, text=tr(key), **kw)
         self._tr_widgets.append((widget, key))
         return widget
 
-    def _t(self, key: str, **kwargs: object) -> str:
-        return tr(key, self.lang_var.get(), **kwargs)
-
-    def _set_status(self, key: str | None = None, text: str | None = None) -> None:
+    def _set_status(self, key=""):
         self._status_key = key
-        self.status_var.set(self._t(key) if key else (text or ""))
+        self.status_var.set(tr(key) if key else "")
 
-    def _build_layout(self) -> None:
+    def _build_layout(self):
         root = ttk.Frame(self, padding=12)
         root.pack(fill="both", expand=True)
         self._build_token_row(root)
@@ -79,61 +76,62 @@ class ComtradeApp(tk.Tk):
         self.run_btn.pack(side="right")
         lang_bar = ttk.Frame(footer)
         lang_bar.pack(side="right", padx=(0, 12))
-        for code, lbl in (("ru", "RU"), ("en", "EN")):
-            ttk.Radiobutton(
-                lang_bar, text=lbl, variable=self.lang_var, value=code, command=self._on_lang_change
-            ).pack(side="left", padx=2)
+        for code in SUPPORTED_LANGS:
+            button = ttk.Radiobutton(lang_bar, text=code.upper(), variable=self.lang_var, value=code)
+            button.configure(command=self._on_lang_change)
+            button.pack(side="left", padx=2)
 
-    def _build_token_row(self, parent: ttk.Frame) -> None:
+    def _build_token_row(self, parent: ttk.Frame):
         frame = self._mk(ttk.LabelFrame, parent, "frame_token", padding=8)
         frame.pack(fill="x", pady=(0, 8))
-        self.token_entry = ttk.Entry(frame, textvariable=self.token_var, show="*", width=44)
+        self.token_entry = ttk.Entry(frame, textvariable=self.token_var, show="*", width=20)
         self.token_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self._mk(ttk.Button, frame, "btn_paste", command=self._paste_token).pack(side="left", padx=2)
-        self.eye_btn = ttk.Button(frame, text=self._t("btn_show"), command=self._toggle_token)
+        self.eye_btn = ttk.Button(frame, text=tr("btn_show"), command=self._toggle_token)
         self.eye_btn.pack(side="left", padx=2)
-        self._mk(ttk.Button, frame, "btn_verify", command=self._check_token).pack(side="left", padx=(2, 8))
-        self.token_lbl = ttk.Label(frame, textvariable=self.token_note, width=22)
-        self.token_lbl.pack(side="left")
+        self.verify_btn = self._mk(ttk.Button, frame, "btn_verify", command=self._check_token)
+        self.verify_btn.pack(side="left", padx=(2, 8))
+        ttk.Label(frame, textvariable=self.token_note).pack(side="left")
+        self.token_var.trace_add("write", lambda *_: self._set_token_state(""))
 
-    def _build_params_row(self, parent: ttk.Frame) -> None:
+    def _build_params_row(self, parent: ttk.Frame):
         row = ttk.Frame(parent)
         row.pack(fill="x", pady=(0, 8))
         left = self._mk(ttk.LabelFrame, row, "frame_params", padding=8)
         left.pack(side="left", fill="both", expand=True, padx=(0, 6))
 
         f_bar = ttk.Frame(left)
-        f_bar.grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 6))
-        self._mk(ttk.Label, f_bar, "lbl_freq").pack(side="left", padx=(0, 8))
+        f_bar.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
         for code, key in (("M", "freq_m"), ("A", "freq_a")):
             self._mk(ttk.Radiobutton, f_bar, key, variable=self.freq_var, value=code, command=self._toggle_freq).pack(
                 side="left", padx=(0, 8)
             )
 
-        self._mk(ttk.Label, left, "lbl_from").grid(row=1, column=0, sticky="w", padx=(0, 4))
-        ro = {"state": "readonly"}
-        ttk.Combobox(left, textvariable=self.from_year, values=self.years, width=6, **ro).grid(row=1, column=1, padx=2)
-        self.from_m_box = ttk.Combobox(left, textvariable=self.from_month, values=self.months, width=4, **ro)
-        self.from_m_box.grid(row=1, column=2, padx=(2, 10))
-        self._mk(ttk.Label, left, "lbl_to").grid(row=1, column=3, sticky="w", padx=(0, 4))
-        end_wrap = ttk.Frame(left)
-        end_wrap.grid(row=1, column=4, sticky="w")
-        ttk.Combobox(end_wrap, textvariable=self.to_year, values=self.years, width=6, **ro).pack(side="left", padx=2)
-        self.to_m_box = ttk.Combobox(end_wrap, textvariable=self.to_month, values=self.months, width=4, **ro)
-        self.to_m_box.pack(side="left", padx=2)
+        def period(col, key, year, month):
+            self._mk(ttk.Label, left, key).grid(row=1, column=col, sticky="w", padx=(0, 4))
+            dates = ttk.Frame(left)
+            dates.grid(row=1, column=col + 1, sticky="w", padx=(0, 8))
+            years = ttk.Combobox(dates, textvariable=year, values=self.years, width=6, state="readonly")
+            years.pack(side="left", padx=2)
+            months = ttk.Combobox(dates, textvariable=month, values=self.months, width=4, state="readonly")
+            months.pack(side="left", padx=2)
+            return months
+
+        self.from_m_box = period(0, "lbl_from", self.from_year, self.from_month)
+        self.to_m_box = period(2, "lbl_to", self.to_year, self.to_month)
 
         self._mk(ttk.Label, left, "lbl_gran").grid(row=2, column=0, sticky="w", pady=(8, 0), padx=(0, 4))
-        self.gran_box = ttk.Combobox(
-            left, textvariable=self.gran_var, values=[lbl for _, lbl in self._gran_items], width=26, **ro
-        )
-        self.gran_box.grid(row=2, column=1, columnspan=4, sticky="w", pady=(8, 0))
+        self.gran_box = ttk.Combobox(left, values=planner.granularity_labels(), width=26, state="readonly")
+        self.gran_box.current(0)
+        self.gran_box.grid(row=2, column=1, columnspan=3, sticky="w", pady=(8, 0))
 
         self._mk(ttk.Label, left, "lbl_hs").grid(row=3, column=0, sticky="w", pady=(6, 0), padx=(0, 4))
         hs_entry = ttk.Entry(left, textvariable=self.custom_codes_var, width=28)
-        hs_entry.grid(row=3, column=1, columnspan=4, sticky="ew", pady=(6, 0))
+        hs_entry.grid(row=3, column=1, columnspan=3, sticky="ew", pady=(6, 0))
         self.custom_codes_var.trace_add("write", lambda *_: self._toggle_gran())
-        plus_chk = self._mk(ttk.Checkbutton, left, "chk_plus", variable=self.plus_var)
-        plus_chk.grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        self._mk(ttk.Checkbutton, left, "chk_plus", variable=self.plus_var).grid(
+            row=4, column=0, columnspan=4, sticky="w", pady=(8, 0)
+        )
 
         right = self._mk(ttk.LabelFrame, row, "frame_flows", padding=8)
         right.pack(side="left", fill="both")
@@ -141,21 +139,20 @@ class ComtradeApp(tk.Tk):
             self._mk(ttk.Checkbutton, right, f"flow_{code}", variable=self.flow_vars[code]).pack(anchor="w", pady=1)
         self._mk(ttk.Checkbutton, right, "flow_other", variable=self.other_flows_var).pack(anchor="w", pady=(4, 0))
 
-    def _build_lists_row(self, parent: ttk.Frame) -> None:
+    def _build_lists_row(self, parent: ttk.Frame):
         row = ttk.Frame(parent)
         row.pack(fill="both", expand=True)
         for col in range(3):
             row.columnconfigure(col, weight=1, uniform="lists")
         row.rowconfigure(0, weight=1)
 
-        lang = self.lang_var.get()
         rep_box = self._mk(ttk.LabelFrame, row, "frame_reporters", padding=6)
         rep_box.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
         self._mk(
             ttk.Checkbutton, rep_box, "chk_all_reporters", variable=self.all_reporters_var,
             command=lambda: self.rep_list.set_enabled(not self.all_reporters_var.get()),
         ).pack(anchor="w", pady=(0, 4))
-        self.rep_list = SearchMultiList(rep_box, lang=lang)
+        self.rep_list = SearchMultiList(rep_box)
         self.rep_list.pack(fill="both", expand=True)
 
         part_box = self._mk(ttk.LabelFrame, row, "frame_partners", padding=6)
@@ -163,27 +160,24 @@ class ComtradeApp(tk.Tk):
         p_bar = ttk.Frame(part_box)
         p_bar.pack(fill="x", pady=(0, 4))
         for val, key in (("all", "part_all"), ("world", "part_world"), ("custom", "part_custom")):
-            rb = self._mk(
+            self._mk(
                 ttk.Radiobutton, p_bar, key, variable=self.partner_mode_var, value=val, command=self._toggle_partners
-            )
-            rb.pack(side="left", padx=(0, 6))
-        self.part_list = SearchMultiList(part_box, lang=lang)
+            ).pack(side="left", padx=(0, 6))
+        self.part_list = SearchMultiList(part_box)
         self.part_list.pack(fill="both", expand=True)
         self.part_list.set_enabled(False)
 
-        self.fld_box = ttk.LabelFrame(row, text=self._t("frame_fields", n=len(FIELDS)), padding=6)
+        self.fld_box = ttk.LabelFrame(row, text=tr("frame_fields", n=len(FIELDS)), padding=6)
         self.fld_box.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
-        self.fields_panel = FieldsPanel(self.fld_box, lang=lang)
+        self.fields_panel = FieldsPanel(self.fld_box)
         self.fields_panel.pack(fill="both", expand=True)
 
-    def _on_lang_change(self, *, save: bool = True) -> None:
+    def _on_lang_change(self):
         lang = set_lang(self.lang_var.get())
-        if save:
-            api.save_lang_pref(lang)
-        cur_gran_code = {lbl: code for code, lbl in self._gran_items}.get(self.gran_var.get(), "AG6")
-        self._gran_items = planner.granularity_items(lang)
-        self.gran_box.configure(values=[lbl for _, lbl in self._gran_items])
-        self.gran_var.set(dict(self._gran_items)[cur_gran_code])
+        api.save_lang_pref(lang)
+        level = self.gran_box.current()
+        self.gran_box.configure(values=planner.granularity_labels())
+        self.gran_box.current(level)
 
         self.title(tr("app_title", lang))
         for widget, key in self._tr_widgets:
@@ -193,158 +187,155 @@ class ComtradeApp(tk.Tk):
         self.rep_list.apply_lang(lang)
         self.part_list.apply_lang(lang)
         self.fields_panel.apply_lang(lang)
-        if self._status_key:
-            self.status_var.set(tr(self._status_key, lang))
-        if self._token_note_key:
-            self.token_note.set(tr(self._token_note_key, lang))
+        self._set_status(self._status_key)
+        self._set_token_state(self._token_note_key)
 
-    def _paste_token(self) -> None:
+    def _paste_token(self):
         with contextlib.suppress(tk.TclError):
             self.token_var.set(self.clipboard_get().strip())
 
-    def _toggle_token(self) -> None:
+    def _toggle_token(self):
         self.show_token = not self.show_token
         self.token_entry.configure(show="" if self.show_token else "*")
-        self.eye_btn.configure(text=self._t("btn_hide" if self.show_token else "btn_show"))
+        self.eye_btn.configure(text=tr("btn_hide" if self.show_token else "btn_show"))
 
-    def _toggle_freq(self) -> None:
+    def _toggle_freq(self):
         state = "readonly" if self.freq_var.get() == "M" else "disabled"
         self.from_m_box.configure(state=state)
         self.to_m_box.configure(state=state)
 
-    def _toggle_partners(self) -> None:
+    def _toggle_partners(self):
         self.part_list.set_enabled(self.partner_mode_var.get() == "custom")
 
-    def _toggle_gran(self) -> None:
+    def _toggle_gran(self):
         self.gran_box.configure(state="disabled" if self.custom_codes_var.get().strip() else "readonly")
 
-    def _ui(self, fn) -> None:
+    def _ui(self, fn, *args):
         with contextlib.suppress(tk.TclError, RuntimeError):
-            self.after(0, fn)
+            self.after(0, fn, *args)
 
-    def _reload_refs(self) -> None:
+    def _reload_refs(self):
         self.retry_btn.pack_forget()
         self._set_status("status_loading_refs")
         threading.Thread(target=self._load_refs_bg, daemon=True).start()
 
-    def _load_refs_bg(self) -> None:
+    def _load_refs_bg(self):
         try:
             refs = api.load_references()
-            self._ui(lambda: self._on_refs_ready(refs))
+            self._ui(self._on_refs_ready, refs)
         except Exception as err:
-            msg = api.format_user_error(err, self.lang_var.get())
-            self._ui(lambda: self._on_refs_error(msg))
+            self._ui(self._on_refs_error, api.format_user_error(err))
 
-    def _on_refs_ready(self, refs: api.ReferenceData) -> None:
+    def _on_refs_ready(self, refs: api.ReferenceData):
         self.refs = refs
-        self.retry_btn.pack_forget()
         self.rep_list.set_items(refs.reporters)
         self.part_list.set_items(refs.partners)
         self.run_btn.configure(state="normal")
-        self._set_status("status_refs_ready")
+        self._set_status()
 
-    def _on_refs_error(self, msg: str) -> None:
-        self._set_status(text=msg)
+    def _on_refs_error(self, msg: str):
+        self._set_status()
         self.retry_btn.pack(side="left", padx=(8, 0))
+        messagebox.showerror(tr("err_title"), msg)
 
-    def _set_token_state(self, color: str, text: str, key: str | None = None) -> None:
+    def _set_token_state(self, key):
         self._token_note_key = key
-        self.token_lbl.configure(foreground=color)
-        self.token_note.set(text)
+        self.token_note.set(tr(key) if key else "")
 
-    def _check_token(self) -> None:
-        tok, lang = self.token_var.get().strip(), self.lang_var.get()
-        if err := planner.validate_token(tok, lang):
-            self._set_token_state("#b91c1c", err)
+    def _check_token(self):
+        token = self.token_var.get().strip()
+        if err := planner.validate_token(token):
+            messagebox.showwarning(tr("frame_token"), err)
             return
-        self._set_token_state("#374151", tr("token_checking", lang), "token_checking")
+        self.verify_btn.configure(state="disabled")
+        self._set_token_state("token_checking")
 
-        def worker() -> None:
+        def worker():
             try:
-                api.verify_token(tok)
-                self._ui(lambda: self._set_token_state("#15803d", self._t("token_ok"), "token_ok"))
-            except Exception as err:
-                msg = api.format_user_error(err, self.lang_var.get())
-                self._ui(lambda: self._set_token_state("#b91c1c", msg[:45]))
+                api.verify_token(token)
+            except Exception as exc:
+                self._ui(self._token_checked, token, api.format_user_error(exc))
+            else:
+                self._ui(self._token_checked, token, "")
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _token_checked(self, token, error):
+        self.verify_btn.configure(state="normal")
+        if token != self.token_var.get().strip():
+            return
+        self._set_token_state("" if error else "token_ok")
+        if error:
+            messagebox.showerror(tr("frame_token"), error)
+
     def _collect_config(self) -> planner.QueryConfig | None:
         freq = self.freq_var.get()
-        if freq == "A":
-            date_from, date_to = int(self.from_year.get()), int(self.to_year.get())
-        else:
-            date_from = int(self.from_year.get()) * 100 + int(self.from_month.get())
-            date_to = int(self.to_year.get()) * 100 + int(self.to_month.get())
+        date_from, date_to = int(self.from_year.get()), int(self.to_year.get())
+        if freq == "M":
+            date_from = date_from * 100 + int(self.from_month.get())
+            date_to = date_to * 100 + int(self.to_month.get())
 
-        hs_level = {lbl: code for code, lbl in self._gran_items}[self.gran_var.get()]
-        raw_codes = [c.strip().upper() for c in self.custom_codes_var.get().replace(";", ",").split(",") if c.strip()]
+        hs_level = planner.GRANULARITY_CODES[self.gran_box.current()]
+        codes = self.custom_codes_var.get().upper().replace(";", ",").split(",")
         if not self.all_reporters_var.get() and not self.rep_list.selected:
-            messagebox.showwarning(self._t("warn_no_reporter_title"), self._t("warn_no_reporter"))
+            messagebox.showwarning(tr("warn_params_title"), tr("warn_no_reporter"))
             return None
         reporters = () if self.all_reporters_var.get() else tuple(sorted(self.rep_list.selected))
 
-        p_mode = self.partner_mode_var.get()
-        if p_mode == "all":
-            partners: tuple[str, ...] = ()
-        elif p_mode == "world":
-            partners = ("0",)
-        else:
-            if not self.part_list.selected:
-                messagebox.showwarning(self._t("warn_no_partner_title"), self._t("warn_no_partner"))
-                return None
+        mode = self.partner_mode_var.get()
+        partners = ("0",) if mode == "world" else ()
+        if mode == "custom":
             partners = tuple(sorted(self.part_list.selected))
+            if not partners:
+                messagebox.showwarning(tr("warn_params_title"), tr("warn_no_partner"))
+                return None
 
         flows_list = [code for code, var in self.flow_vars.items() if var.get()]
         if self.other_flows_var.get():
             flows_list.extend(OTHER_FLOWS)
         if not flows_list:
-            messagebox.showwarning(self._t("warn_no_flow_title"), self._t("warn_no_flow"))
+            messagebox.showwarning(tr("warn_params_title"), tr("warn_no_flow"))
             return None
         all_selected = len(flows_list) == len(PRIMARY_FLOW_CODES) + len(OTHER_FLOWS)
         return planner.QueryConfig(
-            freq=freq, date_from=date_from, date_to=date_to, hs_level=hs_level, custom_codes=tuple(raw_codes),
+            freq=freq, date_from=date_from, date_to=date_to, hs_level=hs_level,
+            custom_codes=tuple(code.strip() for code in codes if code.strip()),
             breakdown="plus" if self.plus_var.get() else "classic", reporters=reporters, partners=partners,
             flows=() if all_selected else tuple(flows_list), mots=(), customs=(),
             fields=self.fields_panel.selected_names(),
         )
 
-    def _start_plan(self) -> None:
-        if self.busy or self.refs is None or (cfg := self._collect_config()) is None:
+    def _start_plan(self):
+        if self.refs is None or (cfg := self._collect_config()) is None:
             return
         token = self.token_var.get().strip()
         if err := planner.validate_config(cfg, token, self.lang_var.get()):
-            messagebox.showwarning(self._t("warn_params_title"), err)
+            messagebox.showwarning(tr("warn_params_title"), err)
             return
-        self.busy = True
         self.run_btn.configure(state="disabled")
         self._set_status("status_planning")
-        periods, refs = planner.expand_periods(cfg.freq, cfg.date_from, cfg.date_to), self.refs
+        periods = planner.expand_periods(cfg.freq, cfg.date_from, cfg.date_to)
+        refs = self.refs.as_split_refs()
 
-        def worker() -> None:
+        def worker():
             try:
                 datasets = api.fetch_availability(cfg.freq, periods, cfg.reporters)
-                plan = planner.build_plan(datasets, cfg, refs.as_split_refs())
-                self._ui(lambda: self._on_plan_ready(cfg, plan, token, refs.as_split_refs()))
+                plan = planner.build_plan(datasets, cfg, refs)
+                self._ui(self._on_plan_ready, cfg, plan, token, refs)
             except Exception as exc:
-                msg = api.format_user_error(exc, self.lang_var.get())
-                self._ui(lambda: self._on_plan_error(msg))
+                self._ui(self._on_plan_error, api.format_user_error(exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_plan_ready(
-        self, cfg: planner.QueryConfig, plan: planner.PlanEstimate, token: str, split_refs: dict[str, tuple[str, ...]]
-    ) -> None:
-        self.busy = False
+    def _on_plan_ready(self, cfg, plan, token, split_refs):
         self.run_btn.configure(state="normal")
-        self._set_status("status_plan_done")
+        self._set_status()
         if plan.datasets == 0:
-            messagebox.showinfo(self._t("info_no_data_title"), self._t("info_no_data"))
+            messagebox.showinfo(tr("info_no_data_title"), tr("info_no_data"))
             return
-        run_collection_flow(self, cfg, plan, token, split_refs, lang=self.lang_var.get())
+        run_collection_flow(self, cfg, plan, token, split_refs)
 
-    def _on_plan_error(self, message: str) -> None:
-        self.busy = False
+    def _on_plan_error(self, message: str):
         self.run_btn.configure(state="normal")
-        self._set_status("status_plan_err")
-        messagebox.showerror(self._t("err_title"), message)
+        self._set_status()
+        messagebox.showerror(tr("err_title"), message)

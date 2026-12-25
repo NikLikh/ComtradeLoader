@@ -6,7 +6,7 @@ from comtrade_loader.domain.i18n import get_lang, tr
 
 
 class SearchMultiList(ttk.Frame):
-    def __init__(self, parent: tk.Misc, height: int = 11, lang: str | None = None) -> None:
+    def __init__(self, parent: tk.Misc, height: int = 11, lang: str | None = None):
         super().__init__(parent)
         self.lang = lang or get_lang()
         self.items: list[tuple[str, str]] = []
@@ -39,41 +39,36 @@ class SearchMultiList(ttk.Frame):
         self.clear_btn = ttk.Button(foot, text=tr("btn_clear", self.lang), command=self.clear_selection, width=7)
         self.clear_btn.pack(side="right")
 
-    def apply_lang(self, lang: str) -> None:
+    def apply_lang(self, lang: str):
         self.lang = lang
         self.search_lbl.configure(text=tr("lbl_search", lang))
         self.clear_btn.configure(text=tr("btn_clear", lang))
         self.count_var.set(tr("lbl_selected", lang, n=len(self.selected)))
 
-    def set_items(self, items: list[tuple[str, str]]) -> None:
+    def set_items(self, items: list[tuple[str, str]]):
         self.items = items
         self._refresh()
 
-    def set_enabled(self, enabled: bool) -> None:
+    def set_enabled(self, enabled: bool):
         self._enabled = enabled
         state = "normal" if enabled else "disabled"
         self.listbox.configure(state=state)
         self.search_entry.configure(state=state)
         self.clear_btn.configure(state=state)
 
-    def clear_selection(self) -> None:
+    def clear_selection(self):
         self.selected.clear()
         self._refresh()
 
-    def _on_select(self, _event: tk.Event) -> None:
-        cur = set(self.listbox.curselection())
-        for idx, (code, _) in enumerate(self.visible):
-            if idx in cur:
-                self.selected.add(code)
-            else:
-                self.selected.discard(code)
+    def _on_select(self, _event: tk.Event):
+        self.selected.difference_update(code for code, _ in self.visible)
+        self.selected.update(self.visible[i][0] for i in self.listbox.curselection())
         self.count_var.set(tr("lbl_selected", self.lang, n=len(self.selected)))
 
-    def _refresh(self) -> None:
+    def _refresh(self):
         needle = self.search_var.get().strip().lower()
         self.visible = [it for it in self.items if not needle or needle in it[1].lower() or needle == it[0]]
-        if not self._enabled:
-            self.listbox.configure(state="normal")
+        self.listbox.configure(state="normal")
         self.listbox.delete(0, "end")
         for idx, (code, label) in enumerate(self.visible):
             self.listbox.insert("end", label)
@@ -85,7 +80,7 @@ class SearchMultiList(ttk.Frame):
 
 
 class FieldsPanel(ttk.Frame):
-    def __init__(self, parent: tk.Misc, lang: str | None = None) -> None:
+    def __init__(self, parent: tk.Misc, lang: str | None = None):
         super().__init__(parent)
         self.lang = lang or get_lang()
         self.vars = {f.name: tk.BooleanVar(value=f.default) for f in FIELDS}
@@ -112,7 +107,7 @@ class FieldsPanel(ttk.Frame):
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
-        def on_wheel(ev: tk.Event) -> None:
+        def on_wheel(ev: tk.Event):
             canvas.yview_scroll(-int(ev.delta / 120), "units")
 
         canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", on_wheel))
@@ -124,17 +119,16 @@ class FieldsPanel(ttk.Frame):
             chk.pack(anchor="w")
             self.field_checks.append((spec, chk))
 
-    def apply_lang(self, lang: str) -> None:
+    def apply_lang(self, lang: str):
         self.lang = lang
         for btn, key in self.preset_btns:
             btn.configure(text=tr(key, lang))
         for spec, chk in self.field_checks:
             chk.configure(text=f"{spec.label_for(lang)} ({spec.name})")
 
-    def set_selected(self, names: tuple[str, ...]) -> None:
-        picked = set(names)
+    def set_selected(self, names: tuple[str, ...]):
         for name, var in self.vars.items():
-            var.set(name in picked)
+            var.set(name in names)
 
     def selected_names(self) -> tuple[str, ...]:
-        return tuple(spec.name for spec in FIELDS if self.vars[spec.name].get())
+        return tuple(name for name, var in self.vars.items() if var.get())

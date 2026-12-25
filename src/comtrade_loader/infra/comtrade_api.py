@@ -21,7 +21,7 @@ from comtrade_loader.domain.planner import MAX_RECORDS, DatasetInfo, FetchJob
 API_BASE = "https://comtradeapi.un.org/"
 CACHE_TTL = 7 * 86400
 MIN_INTERVAL = 1.05
-USER_AGENT = "ComtradeLoader/0.1.2"
+USER_AGENT = "ComtradeLoader/0.1.3"
 
 
 class ApiAuthError(RuntimeError):
@@ -45,8 +45,8 @@ def format_user_error(err: Exception, lang: str | None = None) -> str:
         return tr("err_timeout", lang)
     if isinstance(err, (urllib.error.URLError, http.client.HTTPException, OSError)):
         return tr("err_net", lang)
-    text = str(err).strip().splitlines()[0] if str(err).strip() else tr("err_unexpected", lang)
-    return text[:140]
+    text = str(err).strip() or tr("err_unexpected", lang)
+    return text.splitlines()[0][:140]
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +96,7 @@ def _retry_delay(msg: str, headers: Any, default: float) -> float:
     return default
 
 
-def _handle_http_error(err: urllib.error.HTTPError, attempt: int) -> float | None:
+def _handle_http_error(err: urllib.error.HTTPError, attempt: int) -> float:
     raw = err.read(1000).decode("utf-8", errors="replace")
     if err.code == 401:
         raise ApiAuthError(tr("err_auth")) from err
@@ -117,9 +117,8 @@ def _request_bytes(endpoint: str, token: str | None = None, timeout: float = 60.
     headers = {"Accept-Encoding": "gzip", "User-Agent": USER_AGENT}
     if token:
         headers["Ocp-Apim-Subscription-Key"] = token
-    url = API_BASE + endpoint
+    req = urllib.request.Request(API_BASE + endpoint, headers=headers)
     for attempt in range(3):
-        req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = resp.read()
@@ -127,9 +126,7 @@ def _request_bytes(endpoint: str, token: str | None = None, timeout: float = 60.
                     body = gzip.decompress(body)
                 return resp.headers, body
         except urllib.error.HTTPError as err:
-            delay = _handle_http_error(err, attempt)
-            if delay is not None:
-                time.sleep(delay)
+            time.sleep(_handle_http_error(err, attempt))
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as err:
             if attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
@@ -189,9 +186,7 @@ def fetch_availability(freq: str, periods: list[int], reporters: tuple[str, ...]
     period_set = set(periods)
     rep_set = set(reporters)
     seen: dict[tuple[str, int], DatasetInfo] = {}
-    rep_chunks: list[tuple[str, ...]] = (
-        [reporters[i : i + 80] for i in range(0, len(reporters), 80)] if reporters else [()]
-    )
+    rep_chunks = [reporters[i : i + 80] for i in range(0, len(reporters), 80)] or [()]
     for rep_chunk in rep_chunks:
         for i in range(0, len(periods), 100):
             q: dict[str, str] = {"period": ",".join(str(p) for p in periods[i : i + 100])}
@@ -250,16 +245,12 @@ def fetch_job_rows(job: FetchJob, token: str, fields: tuple[str, ...], freq: str
     }
     if job.cmd_code:
         q["cmdCode"] = job.cmd_code
-    if job.partners:
-        q["partnerCode"] = ",".join(job.partners)
-    if job.flows:
-        q["flowCode"] = ",".join(job.flows)
-    if job.mots:
-        q["motCode"] = ",".join(job.mots)
-    if job.customs:
-        q["customsCode"] = ",".join(job.customs)
-    if job.partner2:
-        q["partner2Code"] = ",".join(job.partner2)
+    for key, codes in (
+        ("partnerCode", job.partners), ("flowCode", job.flows),
+        ("motCode", job.mots), ("customsCode", job.customs), ("partner2Code", job.partner2),
+    ):
+        if codes:
+            q[key] = ",".join(codes)
     endpoint = f"data/v1/get/C/{freq}/HS?" + urllib.parse.urlencode(q, safe=",")
     resp_headers, body = _request_bytes(endpoint, token=token.strip(), timeout=90.0)
     return parse_csv_rows(body, fields, resp_headers)

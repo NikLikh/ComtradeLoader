@@ -6,28 +6,22 @@ from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
 
 from comtrade_loader.domain.fields import FIELD_BY_NAME
 from comtrade_loader.domain.i18n import get_lang, tr
 from comtrade_loader.domain.planner import EXCEL_SHEET_LIMIT
 
 
-def downloads_dir() -> Path:
-    target = Path.home() / "Downloads"
-    target.mkdir(parents=True, exist_ok=True)
-    return target
-
-
 def build_output_path(freq: str, date_from: int, date_to: int, directory: Path | None = None) -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    folder = directory if directory is not None else downloads_dir()
+    folder = directory or Path.home() / "Downloads"
     return folder / f"comtrade_{freq}_{date_from}_{date_to}_{stamp}.xlsx"
 
 
 class ExcelStreamWriter:
     def __init__(self, path: Path, fields: tuple[str, ...], lang: str | None = None) -> None:
         self.path = path
-        self.fields = fields
         self.lang = lang or get_lang()
         self.headers = [f"{FIELD_BY_NAME[name].label_for(self.lang)} ({name})" for name in fields]
         self.wb = Workbook(write_only=True)
@@ -47,7 +41,7 @@ class ExcelStreamWriter:
             cell = WriteOnlyCell(ws, value=text)
             cell.font = bold
             header_cells.append(cell)
-            ws.column_dimensions[_col_letter(idx)].width = min(38, max(14, len(text) + 3))
+            ws.column_dimensions[get_column_letter(idx)].width = min(38, max(14, len(text) + 3))
         ws.append(header_cells)
         self.sheet_rows = 0
         return ws
@@ -73,11 +67,3 @@ class ExcelStreamWriter:
                 ws.close()
         with contextlib.suppress(Exception):
             self.wb.close()
-
-
-def _col_letter(index: int) -> str:
-    letters: list[str] = []
-    while index > 0:
-        index, rem = divmod(index - 1, 26)
-        letters.append(chr(65 + rem))
-    return "".join(reversed(letters))
